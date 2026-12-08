@@ -5,6 +5,8 @@
 //   computer screenshot shot.png        (bun computer … from the repo)
 //   computer --id computer-1234abcd click 512 300
 import { banner } from "./banner.ts";
+import { type PluginName, plugins } from "./plugins/index.ts";
+import { describePlugins, REFUSED_EXIT_CODE, Refused, runQuickCli } from "./quick.ts";
 import { Computer } from "./sdk.ts";
 import { serve } from "./server.ts";
 
@@ -102,6 +104,15 @@ const COMMANDS: Record<string, Command> = {
   },
 };
 
+// Quick actions: `plugins`, and one command per plugin (`x search …`) that takes the shared verbs.
+COMMANDS.plugins = { usage: "plugins                     the quick-action plugins and their verbs", run: async () => print(describePlugins(plugins)) };
+for (const name of Object.keys(plugins) as PluginName[]) {
+  COMMANDS[name] = {
+    usage: `${name} <verb> [args]  quick actions on ${plugins[name].origin}; \`${name} help\` lists the verbs (write verbs need --confirm)`,
+    run: (a, pc) => runQuickCli(plugins[name], a, pc),
+  };
+}
+
 const help = () =>
   `${banner()}\ncomputer [--id computer-xxxxxxxx] <command>\n\n${Object.values(COMMANDS).filter((c) => c.usage).map((c) => `  ${c.usage}`).join("\n")}`;
 
@@ -116,6 +127,6 @@ if (import.meta.main) {
     else await command.run(rest, () => Computer.connect(id));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    process.exit(error instanceof Refused ? REFUSED_EXIT_CODE : 1);
   }
 }
