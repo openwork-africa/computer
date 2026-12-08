@@ -111,7 +111,7 @@ await pc.save();                          // shut down, keeping sign-ins and tab
 
 Quick actions are named verbs that drive a website through its **own keyboard shortcuts** (on X, `?` opens the list), so they
 keep working when the layout changes. They read a page the way a person would: Ctrl+A, Ctrl+C, then parse the copied text.
-Nothing is clicked. A site is a plugin in [`src/plugins/`](src/plugins); today: `x`.
+Nothing is clicked. A site is a plugin in [`src/plugins/`](src/plugins); today: `x` and `linkedin`.
 
 ```sh
 computer plugins                                       # the plugins and their verbs
@@ -142,12 +142,14 @@ Verbs, the same on every plugin:
 | `read` | the current post: url, author, handle, text, quoted, postedAt, views, replies, reposts, likes, bookmarks |
 | `replies [--limit N]` / `quotes` | scroll with PageDown, dedupe, drop ads |
 | `research <url> [--out FILE]` | post, replies and quotes as a markdown dossier, verbatim |
+| `scheduled` | sites with a queue (LinkedIn): every scheduled post with its date and time, and the **last** one; prints `{count, latest, posts}` |
 | `close` | close the tabs these actions opened; prints `{closed, skipped}` |
-| `like`, `repost`, `bookmark`, `reply "<text>"`, `post "<text>"` | **write verbs: refused without `--confirm`** |
+| `like`, `repost`, `bookmark`, `reply "<text>"` (`comment "<text>"` on LinkedIn), `post "<text>"` | **write verbs: refused without `--confirm`** |
 | `article --title "T" --body FILE.md [--cover IMAGE]` | X Articles: a new **draft** (nothing is public); prints `{draft, title, words, cover}` |
+| `article-schedule <draft url> --at "YYYY-MM-DD HH:MM"` | sites that can (LinkedIn): schedule the draft (the site's own clock: UTC on the computer); **refused without `--confirm`** |
 | `article-publish <draft url>`, `article-delete <draft url>` | **refused without `--confirm`**; publish is public, delete cannot be undone |
 
-Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`, `--title`, `--body`, `--cover`; `--id computer-xxxxxxxx` goes before the plugin name.
+Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`, `--title`, `--body`, `--cover`, `--at`; `--id computer-xxxxxxxx` goes before the plugin name.
 
 Counts that the copied text lacks (replies, reposts, likes, bookmarks) need a way to read the screen, which a computer does not
 have. They are `null` unless a plugin supplies the optional `readMetrics`; views come from the copied text. Nothing is guessed.
@@ -167,6 +169,48 @@ table of [`src/plugins/x.ts`](src/plugins/x.ts):
 `article-publish` has not been run live (a draft is as far as it was tested); its confirmation step is assumed to open like the delete
 dialog. An account without Articles stops at the first step with an error. Never run these on a draft you did not make.
 
+**LinkedIn** (`src/plugins/linkedin.ts`)
+
+LinkedIn has no keyboard-shortcut panel, so every step is the find bar plus Tab / Shift+Tab (`shortcuts` lists these paths without
+touching the computer). Rule of thumb: after `Session.anchor(text)`, Shift+Tab is the button that holds the whole label, Tab the control after
+it; a partial label (`Scheduled (` of `Scheduled (10)`) counts as inside its button, so Tab is the control after that button. Dates and
+times are UTC: the computer's clock is UTC and LinkedIn shows it as is (its next free slot read 8:00 AM when the clock said 08:0x).
+
+    computer linkedin scheduled [--json]        # the queue and its LAST post, date and time
+    computer linkedin feed --limit 5            # home; search "<q>" [--latest]; go home|network|jobs|messaging|notifications|profile|activity
+    computer linkedin article --title "T" --body FILE.md --cover IMAGE    # a DRAFT; prints {draft, title, words, cover}
+    computer linkedin article-schedule <draft url> --at "2026-12-20 09:00" --confirm
+    computer linkedin article-publish <draft url> --confirm | article-delete <draft url> --confirm
+    computer linkedin post "<text>" --confirm | comment "<text>" --confirm | like --confirm
+
+Posts (feed, search) are the text after each "Feed post" line: author (the line after "View <name>'s profile", skipping a reactor's
+"... likes this"), age ("16h", "2d"), text; counts and the sidebar are dropped; `handle` is the display name (LinkedIn has none).
+`quotes` finds nothing (LinkedIn has no quotes page); `read`/`replies` use the same parser on a post page and were not run live.
+
+Labels and key paths relied on (change them in `src/plugins/linkedin.ts` if LinkedIn changes one):
+
+- Scheduled posts: feed, "Start a post" (Shift+Tab = its button, Enter; the composer is `/sharing/compose`), counter "/120" then 5 Tabs =
+  the **clock** (emoji, photo, rich text, +, clock; Enter), dialog "Schedule post | Scheduled (N)": anchor "Scheduled (", Shift+Tab, Tab, Enter.
+  Entries read "Posting Thu, Dec 17, 2026 at 9:00 AM" + "Feed post" + text. Escape twice closes the dialog and the composer (nothing was typed).
+- Article editor `linkedin.com/article/new/`: anchor "Upload from computer" (Shift+Tab = the cover button, Enter: file dialog, Ctrl+L, the path, Enter),
+  dialog "Add cover image or video": anchor it, 4 Tabs = **Next** (Edit, thumbnail, Delete, Next). The draft url `/article/edit/<id>/` exists from
+  the cover on, which is why the cover goes first (the first save of a draft without one re-renders the editor and loses the body).
+- Title and body: anchor "Advertise" (nav), then "Manage" (first match), Tab x5 = **title** (Next, cover Edit, cover Delete, caption, title), type, Tab = **body**,
+  paste. Headings: `#` and `##` both arrive (`#` larger); lists, bold, italic, quote and links arrive. The title field is not in the copied text; the body is.
+- Saved: status pill "Draft - saved" (copied text). The page is copied from the top bar (`Session.copyAbove`: anchor "Advertise", Shift+Tab, Ctrl+A, Ctrl+C) because the
+  editor keeps focus in its title or body, and Ctrl+A there copies only that field.
+- Header, anchored on "Manage" (Shift+Tab = its button; Tab = **Next**). "Manage" menu: Preview, Duplicate as draft, Settings, **Drafts** (4 Tabs), Scheduled, Published.
+  The search for "Manage" is made from the top bar ("Advertise" first) because a body can contain "management" and a find goes on from the caret.
+- Delete: Manage -> Drafts (a dialog over the editor, `/article/manage/drafts/`); row r is found with "Last modified on" (r-th match), Tab = its "..." (Enter), menu
+  Delete / Edit / Duplicate as draft. Each row is first opened with Edit and the tab's url compared with the draft's id (the list shows no address the computer can read);
+  only that row is then deleted (Tab = Delete, Enter, the confirmation opens on "Not now": Tab, Enter; the toast "Your draft was deleted."). A draft just made is row 0.
+- "Next" opens the announcement post ("Post to Anyone + Subscribers": the article also goes to the newsletter's subscribers): field, emoji, **clock** (schedule), Publish.
+  **Not run live when written:** `article-schedule` (the clock opens a Date / Time dialog like the composer's; the verb checks the "Posting at ..." line before
+  pressing anything) and `article-publish` (never run). Confirm what the page shows before relying on them.
+
+Flaky: LinkedIn sometimes stays on its splash screen (the verbs reload once); the feed may ignore the first Enter on "Start a post" (retried); the screen is 1024x640
+(the header scrolls out of view as soon as the editor focuses its body). `post`, `comment` and `like` were not run live (Ctrl+Enter is assumed to send).
+
 **Safety**
 
 - Read-only by default. A write verb without `--confirm` prints what it would do and exits with code 3, without touching the
@@ -180,7 +224,7 @@ dialog. An account without Articles stops at the first step with an error. Never
 **Add a plugin**
 
 1. Open the site's shortcut panel and note the keys for help, search, next, prev, like, repost, bookmark, reply, post and send, and its go-to sequences.
-2. Copy `src/plugins/x.ts` to `src/plugins/<name>.ts`; keep the one `definePlugin({...})` object: `name`, `description`, `origin`, `home`, `keys`, `go`, `ready`, `searchUrl`, `quotesUrl`, `endMarker`.
+2. Copy `src/plugins/x.ts` to `src/plugins/<name>.ts` (for a site with no shortcuts, `src/plugins/linkedin.ts` shows the find-bar and Tab way); keep the one `definePlugin({...})` object: `name`, `description`, `origin`, `home`, `keys`, `go`, `ready`, `searchUrl`, `quotesUrl`, `endMarker`.
 3. Write the parsers for the text that Ctrl+A, Ctrl+C copies from that site: `parseShortcuts`, `parsePost`, `parseReplies`, `parseQuotes`, `parseFeed`. `readMetrics` is optional.
 4. Register it in `src/plugins/index.ts`. `computer <name> <verb>` and `pc.quick("<name>")` now work, with the same verbs and guards.
 5. Unit-test the parsers against copied-page text you write yourself (see `test/x-plugin.test.ts`), then try the read verbs live. Never try write verbs with `--confirm` on a real account.
