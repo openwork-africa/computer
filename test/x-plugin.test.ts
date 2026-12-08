@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { describePlugins, parseCount, render, requireConfirm, Refused } from "../src/quick.ts";
+import { describePlugins, parseCount, Quick, render, requireConfirm, Refused, Session } from "../src/quick.ts";
 import { plugins } from "../src/plugins/index.ts";
 import { X } from "../src/plugins/x.ts";
 
@@ -110,4 +110,20 @@ test("write verbs refuse without confirm", () => {
 test("render prints values for people and JSON for machines", () => {
   expect(render({ a: 1, b: null }, false)).toBe("a: 1\nb: -");
   expect(render({ a: 1 }, true)).toBe('{\n  "a": 1\n}');
+});
+
+test("article table: labels, draft url, and the verbs are listed", () => {
+  const A = X.articles!;
+  expect(A.url).toBe("https://x.com/compose/articles");
+  expect(A.draftUrl.test("https://x.com/compose/articles/edit/1234567890")).toBe(true);
+  expect(A.draftUrl.test("https://x.com/compose/articles")).toBe(false);
+  expect(A.draftUrl.test("https://x.com/compose/articles/edit/1/preview")).toBe(false);
+  expect(A.labels.saved.test("Draft\n26 words\nSaved")).toBe(true);
+  expect(describePlugins(plugins)).toContain("article-publish <draft url> --confirm");
+});
+
+test("publishing and deleting an article refuse without confirm, before touching the computer", async () => {
+  const quick = new Quick(new Session(null as never, X));
+  await expect(quick.articlePublish("https://x.com/compose/articles/edit/1", { confirm: false })).rejects.toThrow(Refused);
+  await expect(quick.articleDelete("https://x.com/compose/articles/edit/1", { confirm: false })).rejects.toThrow(Refused);
 });

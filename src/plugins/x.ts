@@ -141,5 +141,13 @@ export const X = definePlugin({
   searchUrl: (q, latest) => `https://x.com/search?q=${encodeURIComponent(q)}${latest ? "&f=live" : ""}`,
   quotesUrl: (post) => `${post.replace(/\/$/, "")}/quotes`,
   endMarker: /^Discover more$/m,
+  // Articles (x.com/compose/articles). The visible labels the steps rely on: the empty state's "create a new Article" (Tab: the Write
+  // button), "Add a cover" (Shift+Tab: its button; Tab: the title field, Enter: the body), "Preview" in the editor's header bar
+  // (Tab: Publish, three Tabs: the "..." menu, whose first item is Delete Article), and the status "Draft · N words · Saved".
+  articles: {
+    url: "https://x.com/compose/articles",
+    draftUrl: /^https:\/\/x\.com\/compose\/articles\/edit\/\d+$/,
+    labels: { start: "create a new Article", cover: "Add a cover", header: "Preview", publishTabs: 1, moreTabs: 3, saved: /\bSaved\b/ },
+  },
   parseShortcuts, parsePost, parseReplies, parseQuotes, parseFeed,
 });
