@@ -104,7 +104,69 @@ await pc.save();                          // shut down, keeping sign-ins and tab
 | Browser | `open(url, { newTab })`, `getUrl()`, `tabs()`, `switchTab(n \| text)`, `newTab`, `nextTab`, `prevTab`, `closeTab` |
 | Clipboard | `getClipboard()`, `setClipboard(text)`, `copy()` |
 | Files | `upload(path \| bytes, name?)`: into the shared uploads folder; returns the path inside the computer |
+| Quick actions | `quick("x")`: `search`, `read`, `replies`, `research`, `close`… (see [Quick actions](#quick-actions)) |
 | Recording | `record.start()`, `record.note(text)`, `record.finish(name)`, `record.status()`, `record.discard()` |
+
+## Quick actions
+
+Quick actions are named verbs that drive a website through its **own keyboard shortcuts** (on X, `?` opens the list), so they
+keep working when the layout changes. They read a page the way a person would: Ctrl+A, Ctrl+C, then parse the copied text.
+Nothing is clicked. A site is a plugin in [`src/plugins/`](src/plugins); today: `x`.
+
+```sh
+computer plugins                                       # the plugins and their verbs
+computer x search "open source" --latest --limit 10    # a new tab on the search; parsed posts
+computer x open https://x.com/example_user/status/1 && computer x read --json && computer x close
+computer x research https://x.com/example_user/status/1 --out plugins/x/research/example.md
+```
+
+```ts
+const x = pc.quick("x");
+const posts = await x.search("open source", { latest: true, limit: 10 });
+const post = await x.read();
+const replies = await x.replies({ limit: 5 });
+await x.close();
+await x.like({ confirm: true });   // write verbs throw Refused without { confirm: true }
+```
+
+Verbs, the same on every plugin:
+
+| verb | does |
+|---|---|
+| `shortcuts` | press the site's help key, copy its shortcut list, print it |
+| `open <url>` | open a url in a new tab (ours) |
+| `search "<query>" [--latest] [--limit N]` | a new tab on the search; posts `[{handle, name, age, text, url}]` (`url` is null: copied text has no links), up to N (default 10) |
+| `feed [--limit N]` | the same for the page in front; `go <where> --limit N` also returns posts |
+| `go <where>` | the site's own go-to sequences (X: home, explore, notifications, bookmarks…) |
+| `next` / `prev` | the site's next and previous post keys |
+| `read` | the current post: url, author, handle, text, quoted, postedAt, views, replies, reposts, likes, bookmarks |
+| `replies [--limit N]` / `quotes` | scroll with PageDown, dedupe, drop ads |
+| `research <url> [--out FILE]` | post, replies and quotes as a markdown dossier, verbatim |
+| `close` | close the tabs these actions opened; prints `{closed, skipped}` |
+| `like`, `repost`, `bookmark`, `reply "<text>"`, `post "<text>"` | **write verbs: refused without `--confirm`** |
+
+Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`; `--id computer-xxxxxxxx` goes before the plugin name.
+
+Counts that the copied text lacks (replies, reposts, likes, bookmarks) need a way to read the screen, which a computer does not
+have. They are `null` unless a plugin supplies the optional `readMetrics`; views come from the copied text. Nothing is guessed.
+
+**Safety**
+
+- Read-only by default. A write verb without `--confirm` prints what it would do and exits with code 3, without touching the
+  computer. Use write verbs only when the person asked for that exact action.
+- `close` only closes tabs the actions opened. Each such tab is recorded (in `quick-state.json` under `COMPUTER_HOME`) with its
+  id and every exact url it was opened or navigated to. Tab positions shift whenever any tab closes, so `close` re-lists the tabs
+  every round, switches to the candidate, re-reads the tab in front and presses Ctrl+W only if its url is in the recorded set
+  ([`src/guard.ts`](src/guard.ts), tested in `test/guard.test.ts` with a fake tab list). Anything else is skipped and reported.
+- Nothing is typed into a tab the actions did not open.
+
+**Add a plugin**
+
+1. Open the site's shortcut panel and note the keys for help, search, next, prev, like, repost, bookmark, reply, post and send, and its go-to sequences.
+2. Copy `src/plugins/x.ts` to `src/plugins/<name>.ts`; keep the one `definePlugin({...})` object: `name`, `description`, `origin`, `home`, `keys`, `go`, `ready`, `searchUrl`, `quotesUrl`, `endMarker`.
+3. Write the parsers for the text that Ctrl+A, Ctrl+C copies from that site: `parseShortcuts`, `parsePost`, `parseReplies`, `parseQuotes`, `parseFeed`. `readMetrics` is optional.
+4. Register it in `src/plugins/index.ts`. `computer <name> <verb>` and `pc.quick("<name>")` now work, with the same verbs and guards.
+5. Unit-test the parsers against copied-page text you write yourself (see `test/x-plugin.test.ts`), then try the read verbs live. Never try write verbs with `--confirm` on a real account.
 
 ## Recordings
 
@@ -181,6 +243,7 @@ web/ (React)  ──HTTP──▶  src/server.ts  ──▶  src/sdk.ts ──�
 | `src/computers.ts` | Facade for making, saving, resuming and deleting computers |
 | `src/desktop.ts` | What can be done on a running screen (xdotool, ImageMagick, xclip) |
 | `src/recordings.ts` | Recording, with one narrator per kind of step (Strategy) |
+| `src/quick.ts`, `src/guard.ts`, `src/plugins/` | Quick actions: the plugin interface, shared verbs, session, close guard; one table per site |
 | `src/sdk.ts` | `Computer`: the public API, used by the CLI and the server alike |
 | `src/cli.ts`, `src/server.ts` | Command tables: one entry per command or route |
 | `image/` | The VM: Debian, Firefox, the boot script and the recorder add-on |

@@ -14,6 +14,8 @@ import { basename } from "node:path";
 import { type ComputerInfo, ComputerService } from "./computers.ts";
 import { assertId, config } from "./config.ts";
 import { Desktop } from "./desktop.ts";
+import { type PluginName, plugins } from "./plugins/index.ts";
+import { Quick, Session } from "./quick.ts";
 import { RecordingService } from "./recordings.ts";
 import { type ComputerHealth, ContainerRuntime } from "./runtime.ts";
 import { ComputerStore } from "./store.ts";
@@ -104,6 +106,11 @@ export class Computer extends Desktop {
     return `${config.uploadsInside}/${base}`;
   }
 
+  /** Quick actions: a plugin's verbs (src/plugins/<name>.ts) as typed methods, e.g. `pc.quick("x").search("topic", { latest: true })`. */
+  quick(plugin: PluginName): Quick {
+    return new Quick(new Session(this, plugins[plugin]));
+  }
+
   readonly record = {
     start: () => services.recordings.start(this.id),
     status: () => services.recordings.status(this.id),
@@ -113,6 +120,8 @@ export class Computer extends Desktop {
   };
 }
 
+export { definePlugin, type Confirm, Quick, type QuickPlugin } from "./quick.ts";
+export { type PluginName, plugins } from "./plugins/index.ts";
 export type { ComputerInfo } from "./computers.ts";
 export type { Tab } from "./desktop.ts";
 export type { Recording, Step } from "./recordings.ts";

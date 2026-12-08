@@ -27,6 +27,8 @@ export const config = {
     recordings: `${home}/recordings`,
     // One folder shared by every computer: files put here show up inside as ~/Uploads, for a site's upload button.
     uploads: `${home}/uploads`,
+    // The tabs quick actions opened (ids and urls), so `close` only ever closes those.
+    quickState: `${home}/quick-state.json`,
   },
   /** Where the uploads folder is inside a computer (Firefox runs as `user`). */
   uploadsInside: "/home/user/Uploads",

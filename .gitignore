@@ -3,3 +3,8 @@ web/dist/
 *.log
 .DS_Store
 dist/
+
+# Quick actions: runtime state and research output
+plugins/*/research/
+.state.json
+quick-state.json
