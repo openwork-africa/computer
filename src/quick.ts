@@ -29,6 +29,9 @@ export type ScheduledPost = { when: string; at: string | null; text: string };
  * A site's long-form editor (X Articles). Nothing here is a coordinate: the steps find a visible label with the browser's find bar
  * (Ctrl+F, Escape leaves it selected) and reach the control beside it with Tab / Shift+Tab, so they hold at any screen size.
  */
+/** What the Next dialog's steps take besides the draft: the post's caption, and a dry run that stops before the final Schedule button. */
+export type ArticleOpts = { caption?: string | null; dryRun?: boolean };
+
 export type ArticleTable = {
   /** The page that lists the drafts and starts a new one. */
   url: string;
@@ -62,8 +65,8 @@ export type ArticleTable = {
    * draft and focus beside `labels.header`; the generic Tab counts above apply only to a site without them.
    */
   flow?: {
-    publish?(q: Session, draft: string): Promise<{ published: string }>;
-    schedule?(q: Session, draft: string, at: string): Promise<{ scheduled: string; at: string }>;
+    publish?(q: Session, draft: string, o?: ArticleOpts): Promise<{ published: string }>;
+    schedule?(q: Session, draft: string, at: string, o?: ArticleOpts): Promise<{ scheduled: string; at: string; dryRun?: boolean; posting?: string }>;
     delete?(q: Session, draft: string): Promise<{ deleted: string }>;
   };
 };
@@ -666,11 +669,11 @@ export class Quick {
   }
 
   /** Publishes a draft: PUBLIC. Needs confirm. */
-  async articlePublish(url: string, o: Confirm) {
+  async articlePublish(url: string, o: Confirm & { caption?: string | null }) {
     const q = this.session, A = this.articles;
     requireConfirm(o, `open the draft ${url} and press Publish (it goes public on ${this.plugin.name})`);
     await this.openDraft(url);
-    if (A.flow?.publish) return A.flow.publish(q, url);
+    if (A.flow?.publish) return A.flow.publish(q, url, { caption: o.caption });
     await q.tab(A.labels.publishTabs);
     await q.key("Return");
     await sleep(2500);
@@ -685,13 +688,14 @@ export class Quick {
   }
 
   /** Schedules a draft for `at` ("YYYY-MM-DD HH:MM", the time the site's own clock uses: UTC on the computer). Needs confirm. */
-  async articleSchedule(url: string, at: string, o: Confirm) {
+  async articleSchedule(url: string, at: string, o: Confirm & ArticleOpts) {
     const q = this.session, A = this.articles;
     if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) throw new Error('--at "YYYY-MM-DD HH:MM"');
-    requireConfirm(o, `open the draft ${url} and schedule it for ${at} (it goes public then on ${this.plugin.name})`);
+    // A dry run goes through every step and stops before the final button: it publishes and schedules nothing, so it needs no --confirm.
+    if (!o.dryRun) requireConfirm(o, `open the draft ${url} and schedule it for ${at} (it goes public then on ${this.plugin.name})`);
     if (!A.flow?.schedule) throw new Error(`${this.plugin.name} cannot schedule articles`);
     await this.openDraft(url);
-    return A.flow.schedule(q, url, at);
+    return A.flow.schedule(q, url, at, { caption: o.caption, dryRun: o.dryRun });
   }
 
   /** Deletes a draft (cannot be undone). Needs confirm. */
@@ -726,7 +730,9 @@ export const VERBS = `verbs (same on every plugin):
               scheduled   (sites with a queue: the scheduled posts with date and time, and the last one)
   write (refused without --confirm): like | repost | bookmark | reply "<text>" | post "<text>"
   articles:   article --title "<title>" --body FILE.md [--cover IMAGE]   (makes a DRAFT, prints its url; nothing is published)
-              article-schedule <draft url> --at "YYYY-MM-DD HH:MM" --confirm | article-publish <draft url> --confirm
+              article-schedule <draft url> --at "YYYY-MM-DD HH:MM" [--caption TEXT | --caption-file FILE] --confirm
+              article-schedule ... --dry-run   (every step up to the final button, which is not pressed; needs no --confirm)
+              article-publish <draft url> [--caption TEXT | --caption-file FILE] --confirm
               article-delete <draft url> --confirm   (all refused without --confirm)
   flags: --json  --confirm  --latest  --limit N  --out FILE  --title T  --body FILE  --cover FILE  --at "YYYY-MM-DD HH:MM"`;
 
@@ -744,6 +750,16 @@ export function describePlugins(all: Record<string, QuickPlugin>): string {
     ...Object.values(all).map((p) => `  ${p.name}  ${p.description ?? p.origin}\n      go: ${Object.keys(p.go).join(" | ")}`), "", VERBS].join("\n");
 }
 
+/** The caption from --caption TEXT or --caption-file FILE (one of them, or neither). */
+export function pickCaption(caption: string | null, fileText: string | null): string | null {
+  if (caption !== null && fileText !== null) throw new Error("give --caption or --caption-file, not both");
+  const text = (caption ?? fileText)?.replace(/\s+$/, "") ?? null;
+  if (text !== null && !text.trim()) throw new Error("the caption is empty");
+  return text;
+}
+const captionText = async (caption: string | null, file: string | null) =>
+  pickCaption(caption, file === null ? null : await Bun.file(file.replace(/^~(?=\/)/, process.env.HOME ?? "~")).text());
+
 /** Thrown by the CLI runner when a write verb was refused (a dry run); the command line exits with this code. */
 export const REFUSED_EXIT_CODE = 3;
 
@@ -758,6 +774,7 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
   const take = (name: string) => { const i = args.indexOf(name); if (i < 0) return null; return args.splice(i, 2)[1] ?? null; };
   const flag = (name: string) => { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; };
   const limit = take("--limit"), out = take("--out"), title = take("--title"), body = take("--body"), cover = take("--cover"), at = take("--at");
+  const caption = take("--caption"), captionFile = take("--caption-file"), dryRunFlag = flag("--dry-run");
   const flags: Flags = { json: flag("--json"), confirm: flag("--confirm"), latest: flag("--latest"), limit: limit ? Number(limit) : null, out };
   if (flags.limit !== null && !Number.isFinite(flags.limit)) throw new Error("--limit takes a number");
   const [verb, ...rest] = args;
@@ -768,7 +785,7 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
   if (!verb || verb === "help") { console.log(`${P.name} quick actions\n\n${VERBS}\n\ngo: ${Object.keys(P.go).join(" | ")}`); return; }
   const need = (what: string) => { if (!rest[0]) throw new Error(what); return rest[0]; };
   // A dry run must not touch the computer, so the write verbs are checked before connecting: they refuse before any call.
-  const dryRun = WRITE_VERBS.includes(verb) && !flags.confirm;
+  const dryRun = WRITE_VERBS.includes(verb) && !flags.confirm && !(dryRunFlag && verb === "article-schedule");
   const quick = new Quick(new Session(dryRun ? (null as unknown as Computer) : await withTimeout(connect(), 15_000, "connect"), P));
   switch (verb) {
     case "shortcuts": show(await quick.shortcuts()); break;
@@ -796,8 +813,12 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
       show(await quick.article({ title, markdown, cover }));
       break;
     }
-    case "article-schedule": show(await quick.articleSchedule(need('article-schedule <draft url> --at "YYYY-MM-DD HH:MM" --confirm'), at ?? "", c)); break;
-    case "article-publish": show(await quick.articlePublish(need("article-publish <draft url> --confirm"), c)); break;
+    case "article-schedule": {
+      const text = await captionText(caption, captionFile);
+      show(await quick.articleSchedule(need('article-schedule <draft url> --at "YYYY-MM-DD HH:MM" --confirm'), at ?? "", { ...c, caption: text, dryRun: dryRunFlag }));
+      break;
+    }
+    case "article-publish": show(await quick.articlePublish(need("article-publish <draft url> --confirm"), { ...c, caption: await captionText(caption, captionFile) })); break;
     case "article-delete": show(await quick.articleDelete(need("article-delete <draft url> --confirm"), c)); break;
     default: throw new Error(`unknown verb: ${verb}\n\n${VERBS}`);
   }

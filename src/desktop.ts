@@ -1,6 +1,7 @@
 // What can be done on a running computer's screen: screenshot, leftClick, write, press, scroll… Each is one xdotool,
 // ImageMagick or xclip command run inside the computer.
 import { config } from "./config.ts";
+import { matchText, readPng, type TextMatch } from "./ocr.ts";
 import type { ContainerRuntime } from "./runtime.ts";
 
 const decoder = new TextDecoder();
@@ -44,6 +45,21 @@ export class Desktop {
   /** The screen as a PNG. */
   screenshot(): Promise<Uint8Array> {
     return this.runtime.exec(this.id, ["import", "-window", "root", "png:-"], { timeoutMs: 15_000 });
+  }
+  /** Every place the phrase shows on screen by OCR (needs tesseract on this Mac), top to bottom, x/y the centre in click coordinates. */
+  async findText(phrase: string | RegExp, opts: { exact?: boolean } = {}): Promise<TextMatch[]> {
+    const png = await this.runtime.exec(this.id, ["sh", "-c", "import -window root png:- | convert - -resize 200% -colorspace Gray png:-"], { timeoutMs: 20_000 });
+    return matchText(await readPng(png), phrase, opts);
+  }
+  /** Waits until the phrase shows on screen; returns where. */
+  async waitForText(phrase: string | RegExp, opts: { timeoutMs?: number; exact?: boolean } = {}): Promise<TextMatch> {
+    const until = Date.now() + (opts.timeoutMs ?? 20_000);
+    for (;;) {
+      const [hit] = await this.findText(phrase, opts);
+      if (hit) return hit;
+      if (Date.now() > until) throw new Error(`"${phrase}" did not show on screen`);
+      await sleep(800);
+    }
   }
   getScreenSize() {
     return Promise.resolve({ ...config.screen });

@@ -119,7 +119,7 @@ test("article table: labels, draft url, and the verbs are listed", () => {
   expect(A.draftUrl.test("https://x.com/compose/articles")).toBe(false);
   expect(A.draftUrl.test("https://x.com/compose/articles/edit/1/preview")).toBe(false);
   expect(A.labels.saved.test("Draft\n26 words\nSaved")).toBe(true);
-  expect(describePlugins(plugins)).toContain("article-publish <draft url> --confirm");
+  expect(describePlugins(plugins)).toContain("article-publish <draft url>");
 });
 
 test("publishing and deleting an article refuse without confirm, before touching the computer", async () => {
