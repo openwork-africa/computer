@@ -22,6 +22,8 @@ export type Post = {
 export type Reply = { handle: string; name: string; age: string; text: string; isAuthor: boolean };
 export type FeedPost = { handle: string; name: string; age: string; text: string; url: string | null };
 export type Shortcut = { keys: string; action: string; section?: string };
+/** A post queued to go out later: the date and time exactly as the site shows them, the same as sortable "YYYY-MM-DD HH:MM", and its text. */
+export type ScheduledPost = { when: string; at: string | null; text: string };
 
 /**
  * A site's long-form editor (X Articles). Nothing here is a coordinate: the steps find a visible label with the browser's find bar
@@ -33,8 +35,8 @@ export type ArticleTable = {
   /** An editor page's url (the draft's own). */
   draftUrl: RegExp;
   labels: {
-    /** Text on the list page, just before the control that starts a new article (Tab reaches it). */
-    start: string;
+    /** Text on the list page, just before the control that starts a new article (Tab reaches it). Omit when `url` opens the editor itself. */
+    start?: string;
     /** The cover control's text (gone once a cover is set); the title field is the next Tab, the cover button the Shift+Tab. */
     cover: string;
     /** A control in the editor's header bar, and how many Tabs from it to the Publish button and to the "..." menu. */
@@ -43,6 +45,26 @@ export type ArticleTable = {
     moreTabs: number;
     /** Text the page shows once the draft is saved. */
     saved: RegExp;
+    /** A cover that opens a dialog of its own: text in it, and how many Tabs from that text to its confirm button. */
+    coverConfirm?: { text: string; tabs: number };
+    /** False when the title field is not in the copied page text (a textarea): the title is then not checked there. */
+    titleInText?: boolean;
+    /** The key from the title into the body (default Return); the page's text must then show the start of the body when `bodyInText`. */
+    bodyKey?: string;
+    bodyInText?: boolean;
+    /** A draft that only exists once its cover is set (LinkedIn): the cover goes first, then the title is reached from this text, this many Tabs on. */
+    titleAfterCover?: { text: string; tabs: number };
+    /** A text in the page's top bar, above the editor: found first, so the search for `header` starts above the body (a body can hold the same word), and the page is copied from there when the editor holds focus. */
+    headerReset?: string;
+  };
+  /**
+   * Steps that differ on a site (LinkedIn): its own publish, schedule and delete. Each gets the session with our tab already on the
+   * draft and focus beside `labels.header`; the generic Tab counts above apply only to a site without them.
+   */
+  flow?: {
+    publish?(q: Session, draft: string): Promise<{ published: string }>;
+    schedule?(q: Session, draft: string, at: string): Promise<{ scheduled: string; at: string }>;
+    delete?(q: Session, draft: string): Promise<{ deleted: string }>;
   };
 };
 
@@ -76,6 +98,16 @@ export interface QuickPlugin {
   endMarker: RegExp;
   /** Long-form articles, for the sites that have them. */
   articles?: ArticleTable;
+  /** Posts queued for later, for the sites that have a queue (LinkedIn: the composer's clock icon). */
+  scheduled?(q: Session): Promise<ScheduledPost[]>;
+  /** Sites without a shortcut panel: the key paths the plugin relies on, listed without touching the computer. */
+  staticShortcuts?: Shortcut[];
+  /** Write verbs for sites with no shortcut keys (`keys` is then unused for them): each is the plugin's own find-bar and Tab path. */
+  write?: {
+    like?(q: Session): Promise<void>;
+    comment?(q: Session, text: string): Promise<void>;
+    post?(q: Session, text: string): Promise<void>;
+  };
 }
 
 /** Declares a plugin; an identity function that gives the table its type. */
@@ -262,6 +294,13 @@ export class Session {
     await this.track();
   }
 
+  /** Goes to `url` in the tab in front (ours: callers bring it forward first), and records the new url so `close` knows it. */
+  async navigate(url: string) {
+    await this.t(this.pc.open(url), "open");
+    await this.settle();
+    await this.track();
+  }
+
   async scrollPage() {
     await this.key("pagedown");
     await sleep(1100);
@@ -281,20 +320,31 @@ export class Session {
    * Escape closes the bar and keeps the selection, and Tab / Shift+Tab then reach the control after / before it. The text must
    * be on the page (check with `pageHas` first): a failed find leaves focus where it was.
    */
-  async anchor(text: string) {
+  async anchor(text: string, o: { nth?: number } = {}) {
     await this.key("ctrl+f");
     await sleep(350);
     await this.key("ctrl+a");
     await this.t(this.pc.write(text), "find");
     await sleep(350);
-    await this.key("Return");
-    await sleep(350);
+    // Typing selects the first match and Return moves on to the next one (it stays when there is only one). Left alone (`nth` not given) the
+    // text is found with one Return, as the X steps always did; `nth` is the match wanted: 0 the first (no Return), 1 the second, and so on.
+    for (let i = 0; i < (o.nth ?? 1); i++) { await this.key("Return"); await sleep(350); }
     await this.key("Escape");
     await sleep(350);
   }
 
   async tab(times = 1, back = false) {
     for (let i = 0; i < times; i++) { await this.key(back ? "shift+Tab" : "Tab"); await sleep(250); }
+  }
+
+  /**
+   * The page text when an editor holds focus and hides the page from Ctrl+A: the find bar puts the selection on `topText` (a word in the
+   * page's top bar, above the editor; its first match), Shift+Tab focuses a control there, and no Escape is pressed (it could close a dialog).
+   */
+  async copyAbove(topText: string): Promise<string> {
+    await this.anchor(topText, { nth: 0 });
+    await this.tab(1, true);
+    return await this.copyPage();
   }
 
   /** The page text (leaves the whole page selected, so call it with focus out of an editor). */
@@ -313,6 +363,13 @@ export class Session {
     await this.track();
     return (await this.tabs()).find((t) => t.active)?.url ?? "";
   }
+
+}
+
+/** The first words of a markdown body as plain text, to look for on the page. */
+function markdownToText(md: string): string {
+  const line = md.split("\n").map((l) => l.trim()).find((l) => l && !/^(```|---|\*\*\*|!\[)/.test(l)) ?? "";
+  return line.replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
 }
 
 /** "1.2K" -> 1200, "9,875" -> 9875, "" -> null. */
@@ -363,6 +420,7 @@ export class Quick {
   /** Press the site's help key, copy the shortcut list and parse it. */
   async shortcuts(): Promise<Shortcut[]> {
     const q = this.session, P = this.plugin;
+    if (P.staticShortcuts) return P.staticShortcuts;
     await q.needTab(P.home);
     await q.focusPage();
     await q.shortcut(P.keys.help);
@@ -386,6 +444,7 @@ export class Quick {
     const seq = P.go[where];
     if (!seq) throw new Error(`go <${Object.keys(P.go).join("|")}>`);
     await this.front();
+    if (/^https:\/\//.test(seq)) { await q.navigate(seq); return { went: where, url: o.limit ? await q.url() : seq, ...(o.limit ? { posts: await readFeed(q, o.limit) } : {}) }; }
     await q.shortcut(seq);
     if (where === "user") {
       if (!o.handle) throw new Error("go user <handle>");
@@ -418,6 +477,15 @@ export class Quick {
     return { post, replies, quotes, markdown, file: o.out ?? null };
   }
 
+  /** The posts queued for later, as the site shows them; `latest` is the one that goes out last. */
+  async scheduled() {
+    const P = this.plugin;
+    if (!P.scheduled) throw new Error(`${P.name} has no scheduled posts`);
+    const posts = await P.scheduled(this.session);
+    const latest = posts.filter((p) => p.at).sort((a, b) => a.at!.localeCompare(b.at!)).at(-1) ?? null;
+    return { count: posts.length, latest, posts };
+  }
+
   /** Closes the tabs these actions opened, guarded (guard.ts); `{closed, skipped}`. */
   close() { return this.session.closeOurs(); }
 
@@ -428,8 +496,10 @@ export class Quick {
   async bookmark(o: Confirm) { return this.press("bookmark", o); }
   private async press(verb: "like" | "repost" | "bookmark", o: Confirm) {
     const key = this.plugin.keys[verb];
-    requireConfirm(o, `press "${key}" (${verb}) on the current ${this.plugin.name} post`);
-    await this.session.focusOurs(); await this.session.shortcut(key);
+    const own = verb === "like" ? this.plugin.write?.like : undefined;
+    requireConfirm(o, own ? `${verb} the current ${this.plugin.name} post (its own path: find "Like", Tab to it, Enter)` : `press "${key}" (${verb}) on the current ${this.plugin.name} post`);
+    await this.session.focusOurs();
+    if (own) await own(this.session); else await this.session.shortcut(key);
     return { done: verb };
   }
   async reply(text: string, o: Confirm) { return this.write("reply", text, o); }
@@ -437,10 +507,14 @@ export class Quick {
   private async write(verb: "reply" | "post", text: string, o: Confirm) {
     const P = this.plugin, q = this.session;
     if (!text) throw new Error(`${verb} needs the text`);
-    requireConfirm(o, verb === "reply"
-      ? `press "${P.keys.reply}" on the current post, type ${JSON.stringify(text)}, then ${P.keys.send} to send`
-      : `press "${P.keys.post}", type ${JSON.stringify(text)}, then ${P.keys.send} to send`);
+    const own = verb === "reply" ? P.write?.comment : P.write?.post;
+    requireConfirm(o, own
+      ? `${verb === "reply" ? "comment on the current post" : "open the composer"} and send ${JSON.stringify(text)} (its own path: find-bar anchors and Tab, see the README)`
+      : verb === "reply"
+        ? `press "${P.keys.reply}" on the current post, type ${JSON.stringify(text)}, then ${P.keys.send} to send`
+        : `press "${P.keys.post}", type ${JSON.stringify(text)}, then ${P.keys.send} to send`);
     await q.focusOurs();
+    if (own) { await own(q, text); return { done: verb }; }
     await q.shortcut(P.keys[verb]);
     await q.typeText(text);
     await q.shortcut(P.keys.send);
@@ -461,31 +535,73 @@ export class Quick {
     if (!o.title.trim()) throw new Error("article needs --title");
     if (!o.markdown.trim()) throw new Error("article needs a body (--body FILE.md)");
     const html = markdownToHtml(o.markdown);
+    if (A.labels.titleAfterCover && !o.cover) throw new Error(`${this.plugin.name} makes the draft from its cover: give --cover IMAGE`);
     if (o.cover && !(await Bun.file(o.cover.replace(/^~(?=\/)/, process.env.HOME ?? "~")).exists())) throw new Error(`No cover at ${o.cover}`);
 
     await q.openTab(A.url);
-    if (!(await q.pageHas(new RegExp(L.start, "i"), 20_000))) throw new Error(`"${L.start}" is not on ${A.url}: the page did not load, or this account cannot write Articles`);
-    await q.anchor(L.start);
-    await q.tab(1);
-    await q.key("Return");
-    const draft = await this.waitDraftUrl();
-    if (!(await q.pageHas(new RegExp(L.cover), 20_000))) throw new Error(`the editor did not open (no "${L.cover}")`);
+    let draft: string | null = null;
+    if (L.start) {
+      if (!(await q.pageHas(new RegExp(L.start, "i"), 20_000))) throw new Error(`"${L.start}" is not on ${A.url}: the page did not load, or this account cannot write Articles`);
+      await q.anchor(L.start);
+      await q.tab(1);
+      await q.key("Return");
+      draft = await this.waitDraftUrl();
+    }
+    if (L.start) {
+      if (!(await q.pageHas(new RegExp(L.cover), 20_000))) throw new Error(`the editor did not open (no "${L.cover}")`);
+    } else {
+      // An editor that opens with focus in its title (LinkedIn) hides the page from Ctrl+A: copy from the top bar instead.
+      if (!L.headerReset) throw new Error("an editor without a list page needs labels.headerReset");
+      let there = false;
+      for (let i = 0; i < 20 && !there; i++) {
+        await sleep(1500);
+        there = (await q.copyAbove(L.headerReset)).includes(L.cover);
+        if (!there && i === 9) { await q.key("F5"); await sleep(3000); } // LinkedIn sometimes stays on its splash screen: one reload
+      }
+      if (!there) throw new Error(`the editor did not open (no "${L.cover}")`);
+    }
 
-    await q.anchor(L.cover);
-    await q.tab(1); // the title field
-    await q.pc.write(o.title);
-    await q.key("Return"); // into the body
-    await sleep(400);
-    await q.pc.setClipboardHtml(html);
-    await q.key("ctrl+v");
-    await sleep(1500);
-    await q.anchor(L.cover); // out of the editor (Ctrl+A would copy only the body)
-    if (o.cover) await this.setCover(o.cover);
+    const fill = async () => {
+      await q.pc.write(o.title);
+      await q.key(L.bodyKey ?? "Return"); // into the body
+      await sleep(400);
+      await q.pc.setClipboardHtml(html);
+      await q.key("ctrl+v");
+      await sleep(1500);
+    };
+    if (L.titleAfterCover && o.cover) {
+      // The first save (which makes the draft) re-renders the editor and drops focus, so the cover, which makes it, goes first.
+      await q.anchor(L.cover);
+      await this.setCover(o.cover);
+      if (L.headerReset) await q.anchor(L.headerReset, { nth: 0 }); // above the editor, so the next search starts there
+      await q.anchor(L.titleAfterCover.text, { nth: 0 });
+      await q.tab(L.titleAfterCover.tabs); // the title field
+      await fill();
+      await q.anchor(L.titleAfterCover.text, { nth: 0 }); // out of the editor (Ctrl+A would copy only the body)
+    } else {
+      await q.anchor(L.cover);
+      await q.tab(1); // the title field
+      await fill();
+      await q.anchor(L.cover); // out of the editor (Ctrl+A would copy only the body)
+      if (o.cover) await this.setCover(o.cover);
+    }
 
-    const text = await q.pageHas(L.saved, 25_000);
-    if (!text) throw new Error("the draft did not report as saved");
-    if (!text.includes(o.title.trim().split("\n")[0])) throw new Error("the title is not on the page");
-    return { draft, title: o.title, words: Number(text.match(/(\d[\d,]*) words?/)?.[1].replace(/,/g, "")) || null, cover: !!o.cover };
+    // Saved: the status line says so in the copied text.
+    let text = "";
+    for (let i = 0; i < 25; i++) {
+      text = L.headerReset ? await q.copyAbove(L.headerReset) : (await q.pageHas(/\S/)) ?? "";
+      if (L.saved.test(text)) break;
+      if (i === 24) throw new Error("the draft did not report as saved");
+      await sleep(1000);
+    }
+    if (L.titleInText !== false && !text.includes(o.title.trim().split("\n")[0])) throw new Error("the title is not on the page");
+    if (L.bodyInText) {
+      const start = markdownToText(o.markdown).slice(0, 30);
+      if (!text.replace(/\s+/g, " ").includes(start)) throw new Error(`the body did not arrive (the page does not show "${start}")`);
+    }
+    draft ??= await this.waitDraftUrl();
+    const words = Number(text.match(/(\d[\d,]*) words?/)?.[1].replace(/,/g, "")) || o.markdown.split(/\s+/).filter(Boolean).length;
+    return { draft, title: o.title, words, cover: !!o.cover };
   }
 
   private async setCover(path: string) {
@@ -497,6 +613,16 @@ export class Quick {
     await q.key("ctrl+l");
     await q.pc.write(inside);
     await q.key("Return");
+    if (L.coverConfirm) {
+      // The cover's own dialog: no Escape here (it would close it), so the page is copied without leaving the editor's focus.
+      const C = L.coverConfirm;
+      let seen = false;
+      for (let i = 0; i < 30 && !seen; i++) { await sleep(1000); seen = (await q.copyPage()).includes(C.text); }
+      if (!seen) throw new Error(`the cover dialog ("${C.text}") did not open`);
+      await q.anchor(C.text, { nth: 0 });
+      await q.tab(C.tabs);
+      await q.key("Return");
+    }
     // Set when the "add" text is gone.
     for (let i = 0; i < 30; i++) {
       await sleep(1000);
@@ -519,9 +645,24 @@ export class Quick {
     const q = this.session, A = this.articles;
     if (!A.draftUrl.test(url)) throw new Error(`not a draft url: ${url}`);
     await q.openTab(url);
+    if (A.flow) {
+      // The editor may hold focus in its body (hiding the page from Ctrl+A) and says "Draft" until it has saved something: copy from the top bar.
+      if (!A.labels.headerReset) throw new Error("a site with its own article steps needs labels.headerReset");
+      const inText = new RegExp(`\\b${A.labels.header}\\b`);
+      let there = false;
+      for (let i = 0; i < 25 && !there; i++) {
+        await sleep(1000);
+        there = inText.test(await q.copyAbove(A.labels.headerReset));
+        if (!there && i === 12) { await q.key("F5"); await sleep(3000); } // LinkedIn sometimes stays on its splash screen: one reload
+      }
+      if (!there) throw new Error(`the draft did not open (no "${A.labels.header}")`);
+      await sleep(1500); // the editor's own parts load after its frame
+    } else
     // The header buttons' labels are not in the copied page text (the find bar still finds them), so the status line says it loaded.
     if (!(await q.pageHas(A.labels.saved, 25_000))) throw new Error("the draft did not open (no saved status)");
-    await q.anchor(A.labels.header);
+    // A body can hold the header's word too ("Manage" / "management"), and a search goes on from where the caret is: first move it above the editor.
+    if (A.labels.headerReset) await q.anchor(A.labels.headerReset, { nth: 0 });
+    await q.anchor(A.labels.header, { nth: A.flow ? 0 : undefined });
   }
 
   /** Publishes a draft: PUBLIC. Needs confirm. */
@@ -529,6 +670,7 @@ export class Quick {
     const q = this.session, A = this.articles;
     requireConfirm(o, `open the draft ${url} and press Publish (it goes public on ${this.plugin.name})`);
     await this.openDraft(url);
+    if (A.flow?.publish) return A.flow.publish(q, url);
     await q.tab(A.labels.publishTabs);
     await q.key("Return");
     await sleep(2500);
@@ -542,11 +684,22 @@ export class Quick {
     throw new Error("could not confirm the article was published: look at the computer's screen");
   }
 
+  /** Schedules a draft for `at` ("YYYY-MM-DD HH:MM", the time the site's own clock uses: UTC on the computer). Needs confirm. */
+  async articleSchedule(url: string, at: string, o: Confirm) {
+    const q = this.session, A = this.articles;
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) throw new Error('--at "YYYY-MM-DD HH:MM"');
+    requireConfirm(o, `open the draft ${url} and schedule it for ${at} (it goes public then on ${this.plugin.name})`);
+    if (!A.flow?.schedule) throw new Error(`${this.plugin.name} cannot schedule articles`);
+    await this.openDraft(url);
+    return A.flow.schedule(q, url, at);
+  }
+
   /** Deletes a draft (cannot be undone). Needs confirm. */
   async articleDelete(url: string, o: Confirm) {
     const q = this.session, A = this.articles;
     requireConfirm(o, `open the draft ${url} and delete it (cannot be undone)`);
     await this.openDraft(url);
+    if (A.flow?.delete) return A.flow.delete(q, url);
     await q.tab(A.labels.moreTabs);
     await q.key("Return"); // the "..." menu: Delete in focus
     await sleep(700);
@@ -570,10 +723,20 @@ export class Quick {
 export const VERBS = `verbs (same on every plugin):
   read-only:  shortcuts | open <url> | search "<query>" [--latest] [--limit N] | go <where> [--limit N] | next | prev
               feed [--limit N] | read | replies [--limit N] | quotes | research <url> [--out file.md] | close
+              scheduled   (sites with a queue: the scheduled posts with date and time, and the last one)
   write (refused without --confirm): like | repost | bookmark | reply "<text>" | post "<text>"
   articles:   article --title "<title>" --body FILE.md [--cover IMAGE]   (makes a DRAFT, prints its url; nothing is published)
-              article-publish <draft url> --confirm | article-delete <draft url> --confirm   (both refused without --confirm)
-  flags: --json  --confirm  --latest  --limit N  --out FILE  --title T  --body FILE  --cover FILE`;
+              article-schedule <draft url> --at "YYYY-MM-DD HH:MM" --confirm | article-publish <draft url> --confirm
+              article-delete <draft url> --confirm   (all refused without --confirm)
+  flags: --json  --confirm  --latest  --limit N  --out FILE  --title T  --body FILE  --cover FILE  --at "YYYY-MM-DD HH:MM"`;
+
+/** The human text for `scheduled`: every post with its date and time, the last one stated plainly. */
+function scheduledText(r: { count: number; latest: ScheduledPost | null; posts: ScheduledPost[] }): string {
+  const first = (t: string, n: number) => t.split("\n")[0].slice(0, n);
+  const lines = r.posts.map((p) => p.when + "  " + first(p.text, 70));
+  const last = r.latest ? "LAST SCHEDULED: " + r.latest.when + " (" + r.latest.at + ", as the site shows it)\n" + first(r.latest.text, 100) : "no scheduled posts";
+  return [r.count + " scheduled", ...lines, "", last].join("\n");
+}
 
 /** `computer plugins`: each plugin, what it says it is, and its go targets. */
 export function describePlugins(all: Record<string, QuickPlugin>): string {
@@ -584,7 +747,7 @@ export function describePlugins(all: Record<string, QuickPlugin>): string {
 /** Thrown by the CLI runner when a write verb was refused (a dry run); the command line exits with this code. */
 export const REFUSED_EXIT_CODE = 3;
 
-const WRITE_VERBS = ["like", "repost", "bookmark", "reply", "post", "article-publish", "article-delete"];
+const WRITE_VERBS = ["like", "repost", "bookmark", "reply", "comment", "post", "article-publish", "article-delete", "article-schedule"];
 
 /**
  * `args` = what follows the plugin name on the command line. `connect` supplies the running computer. Prints the result;
@@ -594,7 +757,7 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
   args = [...args];
   const take = (name: string) => { const i = args.indexOf(name); if (i < 0) return null; return args.splice(i, 2)[1] ?? null; };
   const flag = (name: string) => { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; };
-  const limit = take("--limit"), out = take("--out"), title = take("--title"), body = take("--body"), cover = take("--cover");
+  const limit = take("--limit"), out = take("--out"), title = take("--title"), body = take("--body"), cover = take("--cover"), at = take("--at");
   const flags: Flags = { json: flag("--json"), confirm: flag("--confirm"), latest: flag("--latest"), limit: limit ? Number(limit) : null, out };
   if (flags.limit !== null && !Number.isFinite(flags.limit)) throw new Error("--limit takes a number");
   const [verb, ...rest] = args;
@@ -623,15 +786,17 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
       show(flags.json ? { post: r.post, replies: r.replies, quotes: r.quotes, file: r.file } : (r.file ? `wrote ${r.file}` : r.markdown));
       break;
     }
+    case "scheduled": { const r = await quick.scheduled(); show(flags.json ? r : scheduledText(r)); break; }
     case "close": show(await quick.close()); break;
     case "like": case "repost": case "bookmark": show(await quick[verb](c)); break;
-    case "reply": case "post": show(await quick[verb](rest.join(" "), c)); break;
+    case "reply": case "comment": case "post": show(await quick[verb === "comment" ? "reply" : verb](rest.join(" "), c)); break;
     case "article": {
       if (!title || !body) throw new Error('article --title "<title>" --body FILE.md [--cover IMAGE]');
       const markdown = await Bun.file(body.replace(/^~(?=\/)/, process.env.HOME ?? "~")).text();
       show(await quick.article({ title, markdown, cover }));
       break;
     }
+    case "article-schedule": show(await quick.articleSchedule(need('article-schedule <draft url> --at "YYYY-MM-DD HH:MM" --confirm'), at ?? "", c)); break;
     case "article-publish": show(await quick.articlePublish(need("article-publish <draft url> --confirm"), c)); break;
     case "article-delete": show(await quick.articleDelete(need("article-delete <draft url> --confirm"), c)); break;
     default: throw new Error(`unknown verb: ${verb}\n\n${VERBS}`);
