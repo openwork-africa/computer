@@ -107,6 +107,10 @@ export class Desktop {
   async setClipboard(text: string) {
     await this.runtime.exec(this.id, ["xclip", "-selection", "clipboard", "-i"], { stdin: text });
   }
+  /** Puts HTML on the clipboard as text/html, so Ctrl+V into a rich-text editor keeps headings, links and lists. */
+  async setClipboardHtml(html: string) {
+    await this.runtime.exec(this.id, ["xclip", "-selection", "clipboard", "-t", "text/html", "-i"], { stdin: html });
+  }
   /** Copies what is selected (Ctrl+C) and returns it. */
   async copy(): Promise<string> {
     await this.press("ctrl+c");

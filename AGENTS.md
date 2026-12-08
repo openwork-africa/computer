@@ -8,5 +8,5 @@ then a line in the command table of `src/cli.ts` and, if the page needs it, `src
 
 Quick actions live in `src/quick.ts` and `src/plugins/` (one table per site, registered in `src/plugins/index.ts`). They are the
 preferred way for agents to read social sites: `computer x search "…" --json`, `computer x read --json`, then `computer x close`.
-They are read-only unless `--confirm` is passed; pass it only when the person asked for that exact action. See
+`computer x article --title "…" --body FILE.md [--cover IMAGE]` makes an X Article draft (never published by it). They are read-only unless `--confirm` is passed; pass it only when the person asked for that exact action. See
 [Quick actions](README.md#quick-actions).

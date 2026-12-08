@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { config } from "./config.ts";
 import { closeRecorded } from "./guard.ts";
+import { markdownToHtml } from "./markdown.ts";
 import type { Computer, Tab } from "./sdk.ts";
 
 // ---- types every platform shares ------------------------------------------------------------------------------------
@@ -21,6 +22,29 @@ export type Post = {
 export type Reply = { handle: string; name: string; age: string; text: string; isAuthor: boolean };
 export type FeedPost = { handle: string; name: string; age: string; text: string; url: string | null };
 export type Shortcut = { keys: string; action: string; section?: string };
+
+/**
+ * A site's long-form editor (X Articles). Nothing here is a coordinate: the steps find a visible label with the browser's find bar
+ * (Ctrl+F, Escape leaves it selected) and reach the control beside it with Tab / Shift+Tab, so they hold at any screen size.
+ */
+export type ArticleTable = {
+  /** The page that lists the drafts and starts a new one. */
+  url: string;
+  /** An editor page's url (the draft's own). */
+  draftUrl: RegExp;
+  labels: {
+    /** Text on the list page, just before the control that starts a new article (Tab reaches it). */
+    start: string;
+    /** The cover control's text (gone once a cover is set); the title field is the next Tab, the cover button the Shift+Tab. */
+    cover: string;
+    /** A control in the editor's header bar, and how many Tabs from it to the Publish button and to the "..." menu. */
+    header: string;
+    publishTabs: number;
+    moreTabs: number;
+    /** Text the page shows once the draft is saved. */
+    saved: RegExp;
+  };
+};
 
 export interface QuickPlugin {
   name: string;
@@ -50,6 +74,8 @@ export interface QuickPlugin {
   readMetrics?(q: Session): Promise<Partial<Pick<Post, "replies" | "reposts" | "likes" | "bookmarks">>>;
   /** Text after which nothing belongs to the thread any more. */
   endMarker: RegExp;
+  /** Long-form articles, for the sites that have them. */
+  articles?: ArticleTable;
 }
 
 /** Declares a plugin; an identity function that gives the table its type. */
@@ -250,6 +276,39 @@ export class Session {
     }
   }
 
+  /**
+   * Puts keyboard focus beside a text that is on the page, with no click and no coordinates: the find bar selects the text,
+   * Escape closes the bar and keeps the selection, and Tab / Shift+Tab then reach the control after / before it. The text must
+   * be on the page (check with `pageHas` first): a failed find leaves focus where it was.
+   */
+  async anchor(text: string) {
+    await this.key("ctrl+f");
+    await sleep(350);
+    await this.key("ctrl+a");
+    await this.t(this.pc.write(text), "find");
+    await sleep(350);
+    await this.key("Return");
+    await sleep(350);
+    await this.key("Escape");
+    await sleep(350);
+  }
+
+  async tab(times = 1, back = false) {
+    for (let i = 0; i < times; i++) { await this.key(back ? "shift+Tab" : "Tab"); await sleep(250); }
+  }
+
+  /** The page text (leaves the whole page selected, so call it with focus out of an editor). */
+  async pageHas(re: RegExp, timeoutMs = 0): Promise<string | null> {
+    const until = Date.now() + timeoutMs;
+    for (;;) {
+      await this.focusPage();
+      const text = await this.copyPage();
+      if (re.test(text)) return text;
+      if (Date.now() >= until) return null;
+      await sleep(1000);
+    }
+  }
+
   async url(): Promise<string> {
     await this.track();
     return (await this.tabs()).find((t) => t.active)?.url ?? "";
@@ -388,6 +447,120 @@ export class Quick {
     return { done: verb };
   }
 
+  // -- articles (long-form): a draft is made without --confirm (nothing is published); publishing and deleting need it --
+
+  private get articles() {
+    const A = this.plugin.articles;
+    if (!A) throw new Error(`${this.plugin.name} has no articles`);
+    return A;
+  }
+
+  /** Makes a draft: new article, title, body as rich text (markdown -> HTML on the clipboard, then Ctrl+V), cover. Returns the draft's url. */
+  async article(o: { title: string; markdown: string; cover?: string | null }) {
+    const q = this.session, A = this.articles, L = A.labels;
+    if (!o.title.trim()) throw new Error("article needs --title");
+    if (!o.markdown.trim()) throw new Error("article needs a body (--body FILE.md)");
+    const html = markdownToHtml(o.markdown);
+    if (o.cover && !(await Bun.file(o.cover.replace(/^~(?=\/)/, process.env.HOME ?? "~")).exists())) throw new Error(`No cover at ${o.cover}`);
+
+    await q.openTab(A.url);
+    if (!(await q.pageHas(new RegExp(L.start, "i"), 20_000))) throw new Error(`"${L.start}" is not on ${A.url}: the page did not load, or this account cannot write Articles`);
+    await q.anchor(L.start);
+    await q.tab(1);
+    await q.key("Return");
+    const draft = await this.waitDraftUrl();
+    if (!(await q.pageHas(new RegExp(L.cover), 20_000))) throw new Error(`the editor did not open (no "${L.cover}")`);
+
+    await q.anchor(L.cover);
+    await q.tab(1); // the title field
+    await q.pc.write(o.title);
+    await q.key("Return"); // into the body
+    await sleep(400);
+    await q.pc.setClipboardHtml(html);
+    await q.key("ctrl+v");
+    await sleep(1500);
+    await q.anchor(L.cover); // out of the editor (Ctrl+A would copy only the body)
+    if (o.cover) await this.setCover(o.cover);
+
+    const text = await q.pageHas(L.saved, 25_000);
+    if (!text) throw new Error("the draft did not report as saved");
+    if (!text.includes(o.title.trim().split("\n")[0])) throw new Error("the title is not on the page");
+    return { draft, title: o.title, words: Number(text.match(/(\d[\d,]*) words?/)?.[1].replace(/,/g, "")) || null, cover: !!o.cover };
+  }
+
+  private async setCover(path: string) {
+    const q = this.session, L = this.articles.labels;
+    const inside = await q.pc.upload(path);
+    await q.tab(1, true); // focus is beside the cover text: the cover button is the control before it
+    await q.key("Return");
+    await sleep(2000); // the file dialog
+    await q.key("ctrl+l");
+    await q.pc.write(inside);
+    await q.key("Return");
+    // Set when the "add" text is gone.
+    for (let i = 0; i < 30; i++) {
+      await sleep(1000);
+      if (!(await q.pageHas(new RegExp(L.cover)))) return;
+    }
+    throw new Error("the cover did not upload");
+  }
+
+  private async waitDraftUrl(): Promise<string> {
+    for (let i = 0; i < 30; i++) {
+      const u = await this.session.url();
+      if (this.articles.draftUrl.test(u)) return u;
+      await sleep(500);
+    }
+    throw new Error("no draft was created (the editor url never showed): this account may not have Articles");
+  }
+
+  /** Opens a draft in a tab of ours and puts focus beside the editor's header control. */
+  private async openDraft(url: string) {
+    const q = this.session, A = this.articles;
+    if (!A.draftUrl.test(url)) throw new Error(`not a draft url: ${url}`);
+    await q.openTab(url);
+    // The header buttons' labels are not in the copied page text (the find bar still finds them), so the status line says it loaded.
+    if (!(await q.pageHas(A.labels.saved, 25_000))) throw new Error("the draft did not open (no saved status)");
+    await q.anchor(A.labels.header);
+  }
+
+  /** Publishes a draft: PUBLIC. Needs confirm. */
+  async articlePublish(url: string, o: Confirm) {
+    const q = this.session, A = this.articles;
+    requireConfirm(o, `open the draft ${url} and press Publish (it goes public on ${this.plugin.name})`);
+    await this.openDraft(url);
+    await q.tab(A.labels.publishTabs);
+    await q.key("Return");
+    await sleep(2500);
+    // A confirmation dialog opens with Cancel in focus: Tab to the other button. (Not seen live: publishing was never run.)
+    if (A.draftUrl.test(await q.url())) { await q.tab(1); await q.key("Return"); }
+    for (let i = 0; i < 40; i++) {
+      const u = await q.url();
+      if (!A.draftUrl.test(u)) return { published: u };
+      await sleep(1000);
+    }
+    throw new Error("could not confirm the article was published: look at the computer's screen");
+  }
+
+  /** Deletes a draft (cannot be undone). Needs confirm. */
+  async articleDelete(url: string, o: Confirm) {
+    const q = this.session, A = this.articles;
+    requireConfirm(o, `open the draft ${url} and delete it (cannot be undone)`);
+    await this.openDraft(url);
+    await q.tab(A.labels.moreTabs);
+    await q.key("Return"); // the "..." menu: Delete in focus
+    await sleep(700);
+    await q.key("Return"); // the dialog opens with Cancel in focus
+    await sleep(700);
+    await q.tab(1);
+    await q.key("Return");
+    for (let i = 0; i < 20; i++) {
+      if (!A.draftUrl.test(await q.url())) return { deleted: url };
+      await sleep(500);
+    }
+    throw new Error("the draft is still open after delete: look at the computer's screen");
+  }
+
   /** Our tab, or a new one on the plugin's home; focus in the page. */
   private async front() { await this.session.needTab(this.plugin.home); await this.session.focusPage(); }
 }
@@ -398,7 +571,9 @@ export const VERBS = `verbs (same on every plugin):
   read-only:  shortcuts | open <url> | search "<query>" [--latest] [--limit N] | go <where> [--limit N] | next | prev
               feed [--limit N] | read | replies [--limit N] | quotes | research <url> [--out file.md] | close
   write (refused without --confirm): like | repost | bookmark | reply "<text>" | post "<text>"
-  flags: --json  --confirm  --latest  --limit N  --out FILE`;
+  articles:   article --title "<title>" --body FILE.md [--cover IMAGE]   (makes a DRAFT, prints its url; nothing is published)
+              article-publish <draft url> --confirm | article-delete <draft url> --confirm   (both refused without --confirm)
+  flags: --json  --confirm  --latest  --limit N  --out FILE  --title T  --body FILE  --cover FILE`;
 
 /** `computer plugins`: each plugin, what it says it is, and its go targets. */
 export function describePlugins(all: Record<string, QuickPlugin>): string {
@@ -409,7 +584,7 @@ export function describePlugins(all: Record<string, QuickPlugin>): string {
 /** Thrown by the CLI runner when a write verb was refused (a dry run); the command line exits with this code. */
 export const REFUSED_EXIT_CODE = 3;
 
-const WRITE_VERBS = ["like", "repost", "bookmark", "reply", "post"];
+const WRITE_VERBS = ["like", "repost", "bookmark", "reply", "post", "article-publish", "article-delete"];
 
 /**
  * `args` = what follows the plugin name on the command line. `connect` supplies the running computer. Prints the result;
@@ -419,7 +594,7 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
   args = [...args];
   const take = (name: string) => { const i = args.indexOf(name); if (i < 0) return null; return args.splice(i, 2)[1] ?? null; };
   const flag = (name: string) => { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; };
-  const limit = take("--limit"), out = take("--out");
+  const limit = take("--limit"), out = take("--out"), title = take("--title"), body = take("--body"), cover = take("--cover");
   const flags: Flags = { json: flag("--json"), confirm: flag("--confirm"), latest: flag("--latest"), limit: limit ? Number(limit) : null, out };
   if (flags.limit !== null && !Number.isFinite(flags.limit)) throw new Error("--limit takes a number");
   const [verb, ...rest] = args;
@@ -451,6 +626,14 @@ export async function runQuickCli(P: QuickPlugin, args: string[], connect: () =>
     case "close": show(await quick.close()); break;
     case "like": case "repost": case "bookmark": show(await quick[verb](c)); break;
     case "reply": case "post": show(await quick[verb](rest.join(" "), c)); break;
+    case "article": {
+      if (!title || !body) throw new Error('article --title "<title>" --body FILE.md [--cover IMAGE]');
+      const markdown = await Bun.file(body.replace(/^~(?=\/)/, process.env.HOME ?? "~")).text();
+      show(await quick.article({ title, markdown, cover }));
+      break;
+    }
+    case "article-publish": show(await quick.articlePublish(need("article-publish <draft url> --confirm"), c)); break;
+    case "article-delete": show(await quick.articleDelete(need("article-delete <draft url> --confirm"), c)); break;
     default: throw new Error(`unknown verb: ${verb}\n\n${VERBS}`);
   }
 }

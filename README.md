@@ -144,11 +144,28 @@ Verbs, the same on every plugin:
 | `research <url> [--out FILE]` | post, replies and quotes as a markdown dossier, verbatim |
 | `close` | close the tabs these actions opened; prints `{closed, skipped}` |
 | `like`, `repost`, `bookmark`, `reply "<text>"`, `post "<text>"` | **write verbs: refused without `--confirm`** |
+| `article --title "T" --body FILE.md [--cover IMAGE]` | X Articles: a new **draft** (nothing is public); prints `{draft, title, words, cover}` |
+| `article-publish <draft url>`, `article-delete <draft url>` | **refused without `--confirm`**; publish is public, delete cannot be undone |
 
-Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`; `--id computer-xxxxxxxx` goes before the plugin name.
+Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`, `--title`, `--body`, `--cover`; `--id computer-xxxxxxxx` goes before the plugin name.
 
 Counts that the copied text lacks (replies, reposts, likes, bookmarks) need a way to read the screen, which a computer does not
 have. They are `null` unless a plugin supplies the optional `readMetrics`; views come from the copied text. Nothing is guessed.
+
+**Articles** (X, `x.com/compose/articles`). The body is markdown, rendered to HTML ([`src/markdown.ts`](src/markdown.ts)), put on the
+computer's clipboard as `text/html` and pasted with Ctrl+V, so headings, bold, italic, links, lists and quotes arrive as rich text.
+X has two heading levels: `#` is Heading, `##` and deeper are Subheading. Images in the markdown are dropped; `--cover` takes a file
+on this Mac (X recommends 5:2). Nothing is clicked by position: a step finds a visible text with the browser's find bar (Ctrl+F,
+Return, Escape keeps it selected) and reaches the control beside it with Tab / Shift+Tab. The labels it relies on are in the `articles`
+table of [`src/plugins/x.ts`](src/plugins/x.ts):
+
+- the Articles page's empty state "create a new Article": Tab is the **Write** button; the editor url is `/compose/articles/edit/<id>`
+- "Add a cover": Shift+Tab is its button (Enter opens the file dialog: Ctrl+L, the path, Enter); Tab is the **title** field; Enter in the title goes to the body
+- the editor header, anchored on "Preview": Tab is **Publish**, three Tabs the "..." menu (Delete Article, then a dialog that opens on Cancel)
+- the status line "Draft · N words · Saved"
+
+`article-publish` has not been run live (a draft is as far as it was tested); its confirmation step is assumed to open like the delete
+dialog. An account without Articles stops at the first step with an error. Never run these on a draft you did not make.
 
 **Safety**
 
@@ -243,7 +260,7 @@ web/ (React)  ──HTTP──▶  src/server.ts  ──▶  src/sdk.ts ──�
 | `src/computers.ts` | Facade for making, saving, resuming and deleting computers |
 | `src/desktop.ts` | What can be done on a running screen (xdotool, ImageMagick, xclip) |
 | `src/recordings.ts` | Recording, with one narrator per kind of step (Strategy) |
-| `src/quick.ts`, `src/guard.ts`, `src/plugins/` | Quick actions: the plugin interface, shared verbs, session, close guard; one table per site |
+| `src/quick.ts`, `src/guard.ts`, `src/markdown.ts`, `src/plugins/` | Quick actions: the plugin interface, shared verbs, session, close guard, markdown for rich-text paste; one table per site |
 | `src/sdk.ts` | `Computer`: the public API, used by the CLI and the server alike |
 | `src/cli.ts`, `src/server.ts` | Command tables: one entry per command or route |
 | `image/` | The VM: Debian, Firefox, the boot script and the recorder add-on |
