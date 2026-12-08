@@ -146,7 +146,7 @@ Verbs, the same on every plugin:
 | `close` | close the tabs these actions opened; prints `{closed, skipped}` |
 | `like`, `repost`, `bookmark`, `reply "<text>"` (`comment "<text>"` on LinkedIn), `post "<text>"` | **write verbs: refused without `--confirm`** |
 | `article --title "T" --body FILE.md [--cover IMAGE]` | X Articles: a new **draft** (nothing is public); prints `{draft, title, words, cover}` |
-| `article-schedule <draft url> --at "YYYY-MM-DD HH:MM"` | sites that can (LinkedIn): schedule the draft (the site's own clock: UTC on the computer); **refused without `--confirm`** |
+| `article-schedule <draft url> --at "YYYY-MM-DD HH:MM" [--caption TEXT \| --caption-file FILE] [--dry-run]` | sites that can (LinkedIn): schedule the draft (the site's own clock: UTC on the computer); **refused without `--confirm`**; `--dry-run` does every step but the final button and needs no `--confirm` |
 | `article-publish <draft url>`, `article-delete <draft url>` | **refused without `--confirm`**; publish is public, delete cannot be undone |
 
 Flags: `--json`, `--confirm`, `--latest`, `--limit N`, `--out FILE`, `--title`, `--body`, `--cover`, `--at`; `--id computer-xxxxxxxx` goes before the plugin name.
@@ -171,7 +171,7 @@ dialog. An account without Articles stops at the first step with an error. Never
 
 **LinkedIn** (`src/plugins/linkedin.ts`)
 
-LinkedIn has no keyboard-shortcut panel, so every step is the find bar plus Tab / Shift+Tab (`shortcuts` lists these paths without
+LinkedIn has no keyboard-shortcut panel, so the article steps are the find bar plus Tab / Shift+Tab, and every step that activates a control reads the screen by OCR first (needs `brew install tesseract` on this Mac) (`shortcuts` lists these paths without
 touching the computer). Rule of thumb: after `Session.anchor(text)`, Shift+Tab is the button that holds the whole label, Tab the control after
 it; a partial label (`Scheduled (` of `Scheduled (10)`) counts as inside its button, so Tab is the control after that button. Dates and
 times are UTC: the computer's clock is UTC and LinkedIn shows it as is (its next free slot read 8:00 AM when the clock said 08:0x).
@@ -179,8 +179,9 @@ times are UTC: the computer's clock is UTC and LinkedIn shows it as is (its next
     computer linkedin scheduled [--json]        # the queue and its LAST post, date and time
     computer linkedin feed --limit 5            # home; search "<q>" [--latest]; go home|network|jobs|messaging|notifications|profile|activity
     computer linkedin article --title "T" --body FILE.md --cover IMAGE    # a DRAFT; prints {draft, title, words, cover}
-    computer linkedin article-schedule <draft url> --at "2026-12-20 09:00" --confirm
-    computer linkedin article-publish <draft url> --confirm | article-delete <draft url> --confirm
+    computer linkedin article-schedule <draft url> --at "2026-12-20 09:00" [--caption TEXT | --caption-file FILE] --confirm
+    computer linkedin article-schedule <draft url> --at "2026-12-20 09:00" --dry-run   # every step, stops before the final Schedule button; needs no --confirm
+    computer linkedin article-publish <draft url> [--caption TEXT | --caption-file FILE] --confirm | article-delete <draft url> --confirm
     computer linkedin post "<text>" --confirm | comment "<text>" --confirm | like --confirm
 
 Posts (feed, search) are the text after each "Feed post" line: author (the line after "View <name>'s profile", skipping a reactor's
@@ -189,9 +190,12 @@ Posts (feed, search) are the text after each "Feed post" line: author (the line 
 
 Labels and key paths relied on (change them in `src/plugins/linkedin.ts` if LinkedIn changes one):
 
-- Scheduled posts: feed, "Start a post" (Shift+Tab = its button, Enter; the composer is `/sharing/compose`), counter "/120" then 5 Tabs =
-  the **clock** (emoji, photo, rich text, +, clock; Enter), dialog "Schedule post | Scheduled (N)": anchor "Scheduled (", Shift+Tab, Tab, Enter.
-  Entries read "Posting Thu, Dec 17, 2026 at 9:00 AM" + "Feed post" + text. Escape twice closes the dialog and the composer (nothing was typed).
+- Scheduled posts (`scheduled`, read-only): feed, **"Start a post" clicked where OCR reads it** (the composer is `/sharing/compose`), then the footer's **clock**, clicked
+  on its count (the one bare number low and right: "10"), then the dialog "Schedule post | Scheduled (N)": the "Scheduled" word is clicked (N is read by OCR). The list is scrolled
+  with the mouse wheel over it and copied (Ctrl+A, Ctrl+C); **nothing in the list is ever clicked** (a click opens the post for editing). Escape (checked against "Discard changes" /
+  "Save as draft" first) steps back to the composer and closes it. Entries read "Posting Thu, Dec 17, 2026 at 9:00 AM" + "Feed post" + text.
+- Pressing rule: nothing presses Return or Space in a dialog that has Publish, Post or Schedule. A control is activated only by a click where OCR just read its label (an icon with no label,
+  the article dialog's clock, by a fixed offset from the "Publish" word read at 70% zoom); no label, or two, and the step stops with an error and presses nothing.
 - Article editor `linkedin.com/article/new/`: anchor "Upload from computer" (Shift+Tab = the cover button, Enter: file dialog, Ctrl+L, the path, Enter),
   dialog "Add cover image or video": anchor it, 4 Tabs = **Next** (Edit, thumbnail, Delete, Next). The draft url `/article/edit/<id>/` exists from
   the cover on, which is why the cover goes first (the first save of a draft without one re-renders the editor and loses the body).
@@ -204,11 +208,17 @@ Labels and key paths relied on (change them in `src/plugins/linkedin.ts` if Link
 - Delete: Manage -> Drafts (a dialog over the editor, `/article/manage/drafts/`); row r is found with "Last modified on" (r-th match), Tab = its "..." (Enter), menu
   Delete / Edit / Duplicate as draft. Each row is first opened with Edit and the tab's url compared with the draft's id (the list shows no address the computer can read);
   only that row is then deleted (Tab = Delete, Enter, the confirmation opens on "Not now": Tab, Enter; the toast "Your draft was deleted."). A draft just made is row 0.
-- "Next" opens the announcement post ("Post to Anyone + Subscribers": the article also goes to the newsletter's subscribers): field, emoji, **clock** (schedule), Publish.
-  **Not run live when written:** `article-schedule` (the clock opens a Date / Time dialog like the composer's; the verb checks the "Posting at ..." line before
-  pressing anything) and `article-publish` (never run). Confirm what the page shows before relying on them.
+- "Next" (the header's, clicked where OCR reads it) opens the announcement post ("Post to Anyone + Subscribers": the article also goes to the newsletter's subscribers). It can take 30 s+
+  to load (a spinner first); the dialog's text cannot be copied, so it is read by OCR. `--caption` / `--caption-file` fill its text field (found by its "Tell your network" placeholder) before
+  scheduling or publishing. Ctrl+minus x3 (70%) brings the footer (clock, Publish / Schedule) on the 640px screen; zoom is reset with Ctrl+0 afterwards.
+- `article-schedule`: the clock (found from the "Publish" word) opens "Schedule post"; **typing in the Date field does not take**, so the field is clicked, the calendar opens, and the day is
+  clicked (OCR; only the month the calendar opens on can be picked); the Time field is typed into (or its option clicked); the line above must read "<Weekday>, <Mon> <d>, <h:mm AM/PM>";
+  its Next returns to the first dialog, which must say "Posting <Weekday>, <Mon> <d> at <h:mm AM/PM>" before the footer's "Schedule" is clicked; then the tab goes to `/article/new/`.
+  `--dry-run` stops at that check. **Not run live** (a test draft was never taken past the dialog's footer): the steps are covered by unit tests with a scripted screen; the Time field's
+  behaviour (text or list) and the Date field's offset below its label are from the hand description, not yet observed.
+- `article-publish`: the footer's "Publish", found by OCR (the one such word low in the dialog), is clicked. **Do not run it on anything real while testing.**
 
-Flaky: LinkedIn sometimes stays on its splash screen (the verbs reload once); the feed may ignore the first Enter on "Start a post" (retried); the screen is 1024x640
+Flaky: LinkedIn sometimes stays on its splash screen (the verbs reload once); the screen is 1024x640
 (the header scrolls out of view as soon as the editor focuses its body). `post`, `comment` and `like` were not run live (Ctrl+Enter is assumed to send).
 
 **Safety**
